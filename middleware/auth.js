@@ -15,19 +15,19 @@ var verifyToken = (req, res, next) => {
   }
 
   if (!token) {
-    res.json({
+    res.status(401).json({
       "message": "Please login first",
       "error": "Access denied. Token required"
     });
   } else {
     jwt.verify(token, process.env.JWT_SECRET, async (err, decoded) => {
       if (err) {
-        res.json({
+        res.status(401).json({
           "message": "Please login first",
           "error": "Invalid or expired token"
         });
       } else if (!ObjectId.isValid(decoded.id)) {
-        res.json({
+        res.status(401).json({
           "message": "Please login first",
           "error": "Invalid token data"
         });
@@ -40,15 +40,16 @@ var verifyToken = (req, res, next) => {
         });
 
         if (!user) {
-          res.json({
-            "message": "No user was found"
+          res.status(401).json({
+            "message": "Please login first",
+            "error": "No user was found"
           });
         } else if (user.status === "pending") {
-          res.json({
+          res.status(403).json({
             "message": "Please confirm your email first"
           });
         } else if (user.status === "blocked") {
-          res.json({
+          res.status(403).json({
             "message": "Your account is blocked"
           });
         } else {
@@ -71,11 +72,11 @@ var allowRoles = function () {
 
   return function (req, res, next) {
     if (!req.user) {
-      res.json({
+      res.status(401).json({
         "message": "Please login first"
       });
     } else if (roles.indexOf(req.user.role) === -1) {
-      res.json({
+      res.status(403).json({
         "message": "Access denied",
         "error": "Only " + roles.join(" or ") + " can use this route"
       });

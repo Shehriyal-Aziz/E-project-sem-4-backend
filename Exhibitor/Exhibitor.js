@@ -16,18 +16,7 @@ var mongoserver = new MongoClient(process.env.MONGO_URL);
 var db = mongoserver.db("Eproject");
 
 // 3. upload setup (once)
-if (!fs.existsSync("uploads")) {
-  fs.mkdirSync("uploads");
-}
-
-var storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, "uploads/");
-  },
-  filename: function (req, file, cb) {
-    cb(null, Date.now() + "-" + file.originalname);
-  }
-});
+var { storage } = require("../storage");
 
 var fileFilter = function (req, file, cb) {
   if ((file.fieldname == "image" || file.fieldname == "logo") && file.mimetype.startsWith("image/")) {
@@ -41,7 +30,7 @@ var fileFilter = function (req, file, cb) {
   }
 };
 
-var upload = multer({ storage: storage, fileFilter: fileFilter });
+var upload = multer({ storage: storage, fileFilter: fileFilter, limits: { fileSize: 4 * 1024 * 1024 } });
 var uploadImage = upload.single("image");
 var uploadFields = upload.fields([
   { name: "logo", maxCount: 1 },
@@ -161,7 +150,7 @@ router.put("/exhibitor-profile/:id", async (req, res) => {
         };
 
         // insertOne also adds _id to the notification object
-        await db.collection("notifications").insertOne(notification);
+        await db.collection("Notifications").insertOne(notification);
 
         // 2. send the email (to the old address too if it changed)
         var recipients = changes.email === user.email
@@ -367,7 +356,7 @@ router.post("/addexpo", async (req, res) => {
               "createdAt": new Date()
             };
 
-            await db.collection("notifications").insertOne(notification);
+            await db.collection("Notifications").insertOne(notification);
 
             // 2. Send the email
             var subject = "Your expo is created and waiting for admin approval";
@@ -488,7 +477,7 @@ router.post("/register-exhibition", (req, res) => {
 
         // notification 1: for the exhibitor who created the expo
         // notification 2: for the attendee
-        await db.collection("notifications").insertMany([
+        await db.collection("Notifications").insertMany([
           {
             "sendTo": "exhibitor",
             "exhibitorid": expo.createdBy && expo.createdBy.userid,
@@ -638,7 +627,7 @@ router.put("/updateexpo/:id", async (req, res) => {
               "createdAt": new Date()
             };
 
-            await db.collection("notifications").insertOne(notification);
+            await db.collection("Notifications").insertOne(notification);
 
             // 2. send the email, then the response
             var message =
@@ -784,7 +773,7 @@ router.put("/updateexpo/:id", (req, res) => {
         "isRead": false,
         "createdAt": new Date()
       };
-      await db.collection("notifications").insertOne(notification);
+      await db.collection("Notifications").insertOne(notification);
 
       // 2. Send the email with only the changed fields
       var rows = changes.map((c) =>
@@ -938,7 +927,7 @@ router.delete("/remove-attendee/:registrationid", (req, res) => {
                       (reason !== "" ? ". Reason: " + reason : "");
 
                     // 5. notification for the attendee
-                    db.collection("notifications").insertOne({
+                    db.collection("Notifications").insertOne({
                       "sendTo": "attendee",
                       "userid": registration.userid,
                       "exhibitionid": exhibition._id,
@@ -1164,7 +1153,7 @@ router.post(["/update-registration/:_id", "/update-registeration/:_id"], async (
             { $set: { status: newStatus, reviewedAt: new Date() } }
           );
 
-          await db.collection("notifications").insertOne({
+          await db.collection("Notifications").insertOne({
             "sendTo": "attendee",
             "userid": attendee._id,
             "email": attendeeEmail,
@@ -1328,7 +1317,7 @@ router.post("/send-report/:exhibitionid", (req, res) => {
                         };
                       }));
 
-                      db.collection("notifications").insertMany(notifications).then(() => {
+                      db.collection("Notifications").insertMany(notifications).then(() => {
                         // 3. emails
                         var attendeeRows = involved.map((i) => {
                           return "<tr><td>" + escapeHtml(i.user.name || "-") + "</td><td>" +
@@ -1518,7 +1507,7 @@ router.post("/send-message/:exhibitionid", verifyToken, isExhibitor, async (req,
           var now = new Date();
 
           // 1. save the message
-          var saved = await db.collection("messages").insertOne({
+          var saved = await db.collection("Messages").insertOne({
             "from": "exhibitor",
             "to": "admin",
             "exhibitorid": exhibitorId,
@@ -1554,7 +1543,7 @@ router.post("/send-message/:exhibitionid", verifyToken, isExhibitor, async (req,
             };
           });
 
-          await db.collection("notifications").insertMany(notifications);
+          await db.collection("Notifications").insertMany(notifications);
 
           // 3. email to each admin
           var statsHtml = stats

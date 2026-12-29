@@ -3,6 +3,7 @@ var jwt = require("jsonwebtoken");
 var bcrypt = require("bcryptjs");
 var multer = require("multer");
 var sendemail = require("../service/emailservice.js");
+var { getTransporter, mailUser } = require("../config/mailer");
 var verifyToken = require("../middleware/auth");
 var { isAdmin } = require("../middleware/auth");
 var PDFDocument = require("pdfkit");
@@ -15,31 +16,6 @@ var router = express.Router();
 // 2. database
 var mongoserver = new MongoClient(process.env.MONGO_URL);
 var db = mongoserver.db("Eproject");
-
-// makes text safe to place inside HTML
-var escapeHtml = (value) => String(value)
-  .replace(/&/g, "&amp;")
-  .replace(/</g, "&lt;")
-  .replace(/>/g, "&gt;")
-  .replace(/"/g, "&quot;")
-  .replace(/'/g, "&#39;");
-
-// escapes text so it can be used safely inside a regular expression (for the search)
-var escapeRegex = function (value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-};
-
-// sends one email and always answers { sent, error }, it never throws
-var sendMailAsync = function (to, subject, html) {
-  return new Promise(function (resolve) {
-    sendemail(to, subject, html, function (mailError) {
-      if (mailError) {
-        console.log("Email failed:", mailError.message);
-      }
-      resolve({ "sent": !mailError, "error": mailError ? mailError.message : null });
-    });
-  });
-};
 
 
 
@@ -150,7 +126,7 @@ router.put("/updateuser/:id", (req, res) => {
   var name = String(body.name || "").trim();
   var email = String(body.email || "").trim();
   var role = String(body.role || "").trim().toLowerCase();
-  var token = String(body.token).trim();
+   var token = String(body.token).trim();
 
   jwt.verify(token, process.env.JWT_SECRET, async (err, decoded) => {
     if (err) {
@@ -225,7 +201,7 @@ router.put("/updateuser/:id", (req, res) => {
             "createdAt": new Date()
           };
 
-          await db.collection("notifications").insertOne(notification);
+          await db.collection("Notifications").insertOne(notification);
 
           // 2. send the email (to the old address too if it changed)
           var recipients = changes.email === user.email ? changes.email : [changes.email, user.email];
@@ -296,15 +272,24 @@ router.delete('/deleteusers/:id', async (req, res) => {
             createdAt: new Date(),
           });
 
-          var html =
-            "<p>Dear " + escapeHtml(user.name) + ",</p>" +
-            "<p>Your " + escapeHtml(user.role) + " account has been deleted by the admin.</p>" +
-            "<p><b>Reason:</b> " + escapeHtml(reason) + "</p>" +
-            "<p>If you believe this is a mistake, please reply to this email.</p>" +
-            "<p>Regards,<br>Expo Management Team</p>";
+          var emailSent = await getTransporter()
+            .sendMail({
+              from: mailUser(),
+              to: user.email,
+              subject: `Your ${user.role} account has been deleted`,
+              text: `Dear ${user.name},
 
-          var mail = await sendMailAsync(user.email, "Your " + user.role + " account has been deleted", html);
-          var emailSent = mail.sent;
+Your ${user.role} account has been deleted by the admin.
+
+Reason: ${reason}
+
+If you believe this is a mistake, please reply to this email.
+
+Regards,
+Expo Management Team`,
+            })
+            .then(() => true)
+            .catch(() => false);
 
           res.json({
             success: true,
@@ -391,6 +376,9 @@ router.post("/expos/:id/status", async (req, res) => {
   var reason = String(data.reason || "").trim();
   var decoded;
 
+  var escapeHtml = (value) =>
+    String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
   if (!token) return res.json({ message: "Please login first", reason: "Token is missing" });
 
   try {
@@ -437,7 +425,7 @@ router.post("/expos/:id/status", async (req, res) => {
       isRead: false,
       createdAt: new Date()
     };
-    await db.collection("notifications").insertOne(notification);
+    await db.collection("Notifications").insertOne(notification);
 
     sendemail(exhibitor.email, "Your expo has been " + status, html, (mailError) => {
       console.log(mailError ? "Email failed: " + mailError.message : "Email sent to " + exhibitor.email);
@@ -475,15 +463,15 @@ router.put("/updateexpo/:id", async (req, res) => {
       var old = await db.collection("expos").findOne({ _id: new ObjectId(id) });
 
       // NEW: know who is making the update
-      var byAdmin = !!user && user.role === "admin";
+      var isAdmin = !!user && user.role === "admin";
       var isExhibitor = !!user && user.role === "exhibitor";
 
       // CHANGED: admins are allowed too
-      if (!byAdmin && !isExhibitor) {
+      if (!isAdmin && !isExhibitor) {
         res.json({ "message": "Only an exhibitor or admin can update an expo" });
       } else if (!old) {
         res.json({ "message": "Expo not found" });
-      } else if (!byAdmin && String(old.createdBy && old.createdBy.userid) !== userid) {
+      } else if (!isAdmin && String(old.createdBy && old.createdBy.userid) !== userid) {
         // CHANGED: ownership check applies to exhibitors only
         res.json({ "message": "You can only update your own expo" });
       } else {
@@ -548,7 +536,7 @@ router.put("/updateexpo/:id", async (req, res) => {
 
             // CHANGED: only an exhibitor's edit needs admin approval again.
             // An admin's edit keeps the current status.
-            if (!byAdmin) {
+            if (!isAdmin) {
               changes.status = "pending";
             } else {
               changes.updatedBy = { "userid": user._id, "role": "admin" }; // NEW: audit trail
@@ -559,7 +547,7 @@ router.put("/updateexpo/:id", async (req, res) => {
             // NEW: the notification and email go to the expo's owner (the exhibitor),
             // not to the admin who made the change
             var owner = user;
-            if (byAdmin) {
+            if (isAdmin) {
               var ownerId = old.createdBy && old.createdBy.userid;
               owner = ownerId && ObjectId.isValid(String(ownerId))
                 ? await db.collection("users").findOne({ _id: new ObjectId(String(ownerId)) })
@@ -567,7 +555,7 @@ router.put("/updateexpo/:id", async (req, res) => {
             }
 
             var finalStatus = changes.status || old.status;
-            var responseMessage = byAdmin
+            var responseMessage = isAdmin
               ? "Expo updated by admin"
               : "Expo updated and sent for admin approval";
 
@@ -582,7 +570,7 @@ router.put("/updateexpo/:id", async (req, res) => {
 
             // 1. create the notification
             // CHANGED: text depends on who updated
-            var text = byAdmin
+            var text = isAdmin
               ? "Your exhibition " + title + " has been updated by the admin."
               : "Your exhibition " + title + " has been updated and is waiting for admin approval.";
 
@@ -596,7 +584,7 @@ router.put("/updateexpo/:id", async (req, res) => {
               "createdAt": new Date()
             };
 
-            await db.collection("notifications").insertOne(notification);
+            await db.collection("Notifications").insertOne(notification);
 
             // 2. send the email, then the response
             var message =
@@ -684,6 +672,32 @@ router.delete('/deleteexpo/:id', async (req, res) => {
 
 // ------------------------------- Admin adds a booth ---------------------------------------------
 
+
+
+// Admin assigns (or changes) the hall and booth of an expo.
+
+// Admin assigns (or changes) the hall and booth of an expo.
+// Admin assigns (or changes) the hall and booth of an expo.
+// makes text safe to place inside HTML
+var escapeHtml = (value) => String(value)
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;")
+  .replace(/'/g, "&#39;");
+
+// sends one email and always answers { sent, error }, it never throws
+var sendMailAsync = function (to, subject, html) {
+  return new Promise(function (resolve) {
+    sendemail(to, subject, html, function (mailError) {
+      if (mailError) {
+        console.log("Email failed:", mailError.message);
+      }
+      resolve({ "sent": !mailError, "error": mailError ? mailError.message : null });
+    });
+  });
+};
+
 // notifies the exhibitor of the expo AND the admin who made the change (notification + email for each)
 var notifyBoothChange = async function (db, expo, boothId, type, title, lines, reason, admin) {
   var now = new Date();
@@ -752,7 +766,7 @@ var notifyBoothChange = async function (db, expo, boothId, type, title, lines, r
   });
 
   // save the notifications, then send the emails at the same time
-  var saved = await db.collection("notifications").insertMany(notifications);
+  var saved = await db.collection("Notifications").insertMany(notifications);
   notifications.forEach(function (n, i) { n["_id"] = saved.insertedIds[i]; });
 
   var results = await Promise.all(mails.map(function (m) { return sendMailAsync(m.to, m.subject, m.html); }));
@@ -833,6 +847,7 @@ router.post("/assignbooth", verifyToken, isAdmin, async (req, res) => {
   if (error) {
     res.json({ "message": error });
   } else {
+    var db = await ConnectToDb();
     var expo = await db.collection("expos").findOne({ "_id": new ObjectId(expoId) });
 
     if (!expo) {
@@ -970,6 +985,8 @@ router.get("/booths", verifyToken, isAdmin, async (req, res) => {
       filter["expoId"] = new ObjectId(expoId);
     }
 
+    var db = await ConnectToDb();
+
     var booths = await db.collection("booths")
       .find(filter)
       .sort({ "updatedAt": -1, "createdAt": -1 })
@@ -1012,6 +1029,7 @@ router.get("/booths/:id", verifyToken, isAdmin, async (req, res) => {
   if (!ObjectId.isValid(boothId)) {
     res.json({ "message": "Invalid booth id" });
   } else {
+    var db = await ConnectToDb();
     var booth = await db.collection("booths").findOne({ "_id": new ObjectId(boothId) });
 
     if (!booth) {
@@ -1050,6 +1068,7 @@ router.put("/update-booth/:id", verifyToken, isAdmin, async (req, res) => {
   if (error) {
     res.json({ "message": error });
   } else {
+    var db = await ConnectToDb();
     var booth = await db.collection("booths").findOne({ "_id": new ObjectId(boothId) });
 
     if (!booth) {
@@ -1136,6 +1155,7 @@ router.delete("/delete-booth/:id", verifyToken, isAdmin, async (req, res) => {
   } else if (reason.length > 300) {
     res.json({ "message": "Reason is too long. Maximum is 300 characters" });
   } else {
+    var db = await ConnectToDb();
     var booth = await db.collection("booths").findOne({ "_id": new ObjectId(boothId) });
 
     if (!booth) {
@@ -1178,6 +1198,7 @@ router.delete("/delete-booth/:id", verifyToken, isAdmin, async (req, res) => {
 // POST /admin/sync-booths   fills the dates and exhibitor into booths saved before
 // ============================================================================
 router.post("/sync-booths", verifyToken, isAdmin, async (req, res) => {
+  var db = await ConnectToDb();
   var booths = await db.collection("booths").find({}).toArray();
   var updated = 0;
 
@@ -1208,6 +1229,441 @@ router.post("/sync-booths", verifyToken, isAdmin, async (req, res) => {
 
   res.json({ "message": "success", "booths": booths.length, "updated": updated });
 });
+
+  
+//-------------------------------------------------------once it has been done why again and again ASSIGN BOOTH. i cant get your point of view -------------------------------------------------------------
+// router.put('/assignbooth/:id', async (req, res) => {
+
+//     var id = req.params.id;
+//     var data = req.body;
+
+//     var booth = await db.collection('booths').findOne({
+//         "_id": new ObjectId(id)
+//     });
+
+//     if (!booth) {
+//         return res.json({ "message": "Booth Not Found" });
+//     }
+
+//     var exhibitor = await db.collection('exhibitors').findOne({
+//         "_id": new ObjectId(data.exhibitorId)
+//     });
+
+//     if (!exhibitor) {
+//         return res.json({ "message": "Exhibitor Not Found" });
+//     }
+
+//     if (exhibitor.status !== 'approved') {
+//         return res.json({ "message": "Exhibitor Not Approved" });
+//     }
+
+//     if (String(exhibitor.expo) !== String(booth.expo)) {
+//         return res.json({ "message": "Different Expo" });
+//     }
+
+//     if (exhibitor.booth) {
+//         return res.json({ "message": "Exhibitor Already Has A Booth" });
+//     }
+
+//     if (!['available', 'reserved'].includes(booth.status) || booth.exhibitor) {
+//         return res.json({ "message": "Booth Not Available" });
+//     }
+
+//     var update = await db.collection('booths').updateOne(
+//         { "_id": new ObjectId(id) },
+//         {
+//             $set: {
+//                 "status": "assigned",
+//                 "exhibitor": exhibitor._id,
+//                 "assignedAt": new Date()
+//             }
+//         }
+//     );
+
+//     await db.collection('exhibitors').updateOne(
+//         { "_id": exhibitor._id },
+//         {
+//             $set: {
+//                 "booth": booth._id
+//             }
+//         }
+//     );
+//     res.json({
+//         "message": "Booth Assigned Successfully"
+//     });
+
+// });
+
+// router.get('/getapplications', async (req, res) => {
+
+//     var data = await db.collection('exhibitors').find().toArray();
+
+//     res.json({
+//         "total": data.length,
+//         "data": data
+//     });
+
+// });
+
+// router.get('/getapplication/:id', async (req, res) => {
+
+//     var id = req.params.id;
+
+//     var exhibitor = await db.collection('exhibitors').findOne({
+//         "_id": new ObjectId(id)
+//     });
+
+//     if (exhibitor) {
+
+//         var user = await db.collection('users').findOne({
+//             "_id": exhibitor.user
+//         });
+
+//         var expo = await db.collection('expos').findOne({
+//             "_id": exhibitor.expo
+//         });
+
+//         var booth = null;
+
+//         if (exhibitor.booth) {
+//             booth = await db.collection('booths').findOne({
+//                 "_id": exhibitor.booth
+//             });
+//         }
+
+//         res.json({
+//             "exhibitor": exhibitor,
+//             "user": user,
+//             "expo": expo,
+//             "booth": booth
+//         });
+
+//     }
+//     else {
+//         res.json({
+//             "message": "Application Not Found"
+//         });
+//     }
+
+// });
+
+// router.put('/approveapplication/:id', async (req, res) => {
+
+//     var id = req.params.id;
+
+//     var exhibitor = await db.collection('exhibitors').findOne({
+//         "_id": new ObjectId(id)
+//     });
+
+//     if (exhibitor) {
+
+//         if (exhibitor.status !== 'pending') {
+//             return res.json({
+//                 "message": "Application Already Reviewed"
+//             });
+//         }
+
+//         var update = await db.collection('exhibitors').updateOne(
+//             {
+//                 "_id": new ObjectId(id),
+//                 "status": "pending"
+//             },
+//             {
+//                 $set: {
+//                     "status": "approved",
+//                     "reviewedBy": req.user._id,
+//                     "reviewedAt": new Date()
+//                 }
+//             }
+//         );
+
+//         if (update.modifiedCount > 0) {
+
+            
+
+//             res.json({
+//                 "message": "Application Approved"
+//             });
+
+//         }
+//         else {
+//             res.json({
+//                 "message": "Application Already Reviewed"
+//             });
+//         }
+
+//     }
+//     else {
+//         res.json({
+//             "message": "Exhibitor Not Found"
+//         });
+//     }
+
+// });
+
+// router.put('/rejectapplication/:id', async (req, res) => {
+
+//     var id = req.params.id;
+//     var data = req.body;
+
+//     var reason = data.reason;
+
+//     if (!reason || reason.trim().length < 5) {
+//         return res.json({
+//             "message": "Rejection Reason Required (Minimum 5 Characters)"
+//         });
+//     }
+
+//     var exhibitor = await db.collection('exhibitors').findOne({
+//         "_id": new ObjectId(id)
+//     });
+
+//     if (exhibitor) {
+
+//         if (exhibitor.status !== 'pending') {
+//             return res.json({
+//                 "message": "Application Already Reviewed"
+//             });
+//         }
+
+//         var update = await db.collection('exhibitors').updateOne(
+//             {
+//                 "_id": new ObjectId(id),
+//                 "status": "pending"
+//             },
+//             {
+//                 $set: {
+//                     "status": "rejected",
+//                     "rejectionReason": reason,
+//                     "reviewedBy": req.user._id,
+//                     "reviewedAt": new Date()
+//                 }
+//             }
+//         );
+
+//         if (update.modifiedCount > 0) {
+
+            
+
+//             res.json({
+//                 "message": "Application Rejected"
+//             });
+
+//         }
+//         else {
+//             res.json({
+//                 "message": "Application Already Reviewed"
+//             });
+//         }
+
+//     }
+//     else {
+//         res.json({
+//             "message": "Exhibitor Not Found"
+//         });
+//     }
+
+// }); cant understand the code above, this thing has already been done in the above code, why again and again, please explain the reason for this.
+
+// router.post('/addpresenter', async (req, res) => {
+//     var data = req.body;
+
+//     var name = data.name;
+//     var designation = data.designation;
+//     var company = data.company;
+//     var bio = data.bio;
+//     var photo = data.photo;
+//     var email = data.email;
+
+//     var check = await db.collection('presenters').findOne({
+//         email: email
+//     });
+
+//     if (check) {
+//         res.json({ message: "Presenter already exists" });
+//     }
+//     else {
+//         var result = await db.collection('presenters').insertOne({
+//             name: name,
+//             designation: designation,
+//             company: company,
+//             bio: bio,
+//             photo: photo,
+//             email: email
+//         });
+
+//         res.json(result);
+//     }
+// });
+
+// router.get('/getpresenters', async (req, res) => {
+//     var data = await db.collection('presenters').find().toArray();
+
+//     res.json(data);
+// });
+
+// router.put('/updatepresenter/:id', async (req, res) => {
+//     var id = req.params.id;
+//     var data = req.body;
+
+//     if (!ObjectId.isValid(id)) {
+//         return res.json({ message: "Invalid ID" });
+//     }
+
+//     var check = await db.collection('presenters').findOne({
+//         _id: new ObjectId(id)
+//     });
+
+//     if (check) {
+//         var update = await db.collection('presenters').updateOne(
+//             { _id: new ObjectId(id) },
+//             {
+//                 $set: {
+//                     name: data.name || check.name,
+//                     designation: data.designation || check.designation,
+//                     company: data.company || check.company,
+//                     bio: data.bio || check.bio,
+//                     photo: data.photo || check.photo,
+//                     email: data.email || check.email
+//                 }
+//             }
+//         );
+
+//         res.json({ message: "Presenter updated" });
+//     }
+//     else {
+//         res.json({ message: "Presenter not found" });
+//     }
+// });
+
+// router.delete('/deletepresenter/:id', async (req, res) => {
+//     var id = req.params.id;
+
+//     if (!ObjectId.isValid(id)) {
+//         return res.json({ message: "Invalid ID" });
+//     }
+
+//     var check = await db.collection('presenters').findOne({
+//         _id: new ObjectId(id)
+//     });
+
+//     if (check) {
+//         var session = await db.collection('sessions').findOne({
+//             presenters: new ObjectId(id)
+//         });
+
+//         if (session) {
+//             res.json({ message: "Presenter is used in sessions" });
+//         }
+//         else {
+//             await db.collection('presenters').deleteOne({
+//                 _id: new ObjectId(id)
+//             });
+
+//             res.json({ message: "Presenter deleted" });
+//         }
+//     }
+//     else {
+//         res.json({ message: "Presenter not found" });
+//     }
+// });
+
+// router.post('/addsession/:expoId', async (req, res) => {
+//     var expoId = req.params.expoId;
+//     var data = req.body;
+
+//     if (!ObjectId.isValid(expoId)) {
+//         return res.json({ message: "Invalid Expo ID" });
+//     }
+
+//     var expo = await db.collection('expos').findOne({
+//         _id: new ObjectId(expoId)
+//     });
+
+//     if (!expo) {
+//         return res.json({ message: "Expo not found" });
+//     }
+
+//     if (!data.title || !data.startTime || !data.endTime) {
+//         return res.json({ message: "Title, Start Time and End Time required" });
+//     }
+
+//     if (new Date(data.endTime) <= new Date(data.startTime)) {
+//         return res.json({ message: "End time must be after start time" });
+//     }
+
+//     var result = await db.collection('sessions').insertOne({
+//         title: data.title,
+//         topic: data.topic,
+//         description: data.description,
+//         type: data.type || "seminar",
+//         presenters: data.presenters || [],
+//         hall: data.hall,
+//         startTime: new Date(data.startTime),
+//         endTime: new Date(data.endTime),
+//         capacity: data.capacity,
+//         status: data.status || "scheduled",
+//         expo: expo._id,
+//         registeredCount: 0,
+//         createdAt: new Date()
+//     });
+
+//     res.json({ message: "Session added", result });
+// });
+
+// router.get('/getsessions/:expoId', async (req, res) => {
+//     var expoId = req.params.expoId;
+
+//     if (!ObjectId.isValid(expoId)) {
+//         return res.json({ "message": "Invalid Expo ID" });
+//     }
+
+//     var expo = await db.collection('expos').findOne({
+//         _id: new ObjectId(expoId)
+//     });
+
+//     if (!expo) {
+//         return res.json({ "message": "Expo not found" });
+//     }
+
+//     var data = await db.collection('sessions').find({
+//         expo: expo._id
+//     }).sort({ startTime: 1 }).toArray();
+
+//     res.json(data);
+// });
+
+// router.delete('/deletesession/:id', async (req, res) => {
+//     var id = req.params.id;
+
+//     if (!ObjectId.isValid(id)) {
+//         return res.json({ "message": "Invalid ID" });
+//     }
+
+//     var check = await db.collection('sessions').findOne({
+//         _id: new ObjectId(id)
+//     });
+
+//     if (!check) {
+//         return res.json({ "message": "Session not found" });
+//     }
+
+//     var registration = await db.collection('expo_registrations').findOne({
+//         session: new ObjectId(id)
+//     });
+
+//     if (registration) {
+//         return res.json({
+//             "message": "Session has registrations. Cancel it instead."
+//         });
+//     }
+
+//     await db.collection('sessions').deleteOne({
+//         _id: new ObjectId(id)
+//     });
+
+//     res.json({ "message": "Session deleted" });
+// });
 
 
 router.get('/overview', async (req, res) => {
@@ -1259,18 +1715,103 @@ router.get('/attendees', async (req, res) => {
     });
 });
 
-// verifyToken, isAdmin added: without them req.user is undefined and the route crashes
-router.get('/getmessages', verifyToken, isAdmin, async (req, res) => {
+// router.get('/booths', async (req, res) => {
+
+//     var data = await db.collection('booths').find().toArray();
+
+//     var total = data.length;
+//     var assigned = 0;
+//     var available = 0;
+//     var revenue = 0;
+
+//     data.forEach((item) => {
+//         if (item.status == 'assigned') {
+//             assigned++;
+//             revenue += item.price || 0;
+//         }
+
+//         if (item.status == 'available') {
+//             available++;
+//         }
+//     });
+
+//     var occupancyRate = total
+//         ? Math.round((assigned / total) * 100)
+//         : 0;
+
+//     res.json({
+//         total,
+//         assigned,
+//         available,
+//         occupancyRate,
+//         revenue
+//     });
+// }); already done above, why again and again, please explain the reason for this.
+
+// router.get('/sessions', async (req, res) => {
+
+//     var data = await db.collection('expo_registrations').aggregate([
+//         {
+//             $match: {
+//                 session: { $ne: null },
+//                 status: { $ne: 'cancelled' }
+//             }
+//         },
+//         {
+//             $group: {
+//                 _id: '$session',
+//                 registrations: { $sum: 1 },
+//                 attended: {
+//                     $sum: {
+//                         $cond: ['$checkedIn', 1, 0]
+//                     }
+//                 },
+//                 bookmarks: {
+//                     $sum: {
+//                         $cond: ['$bookmarked', 1, 0]
+//                     }
+//                 }
+//             }
+//         },
+//         { $sort: { registrations: -1 } },
+//         { $limit: 10 },
+//         {
+//             $lookup: {
+//                 from: 'sessions',
+//                 localField: '_id',
+//                 foreignField: '_id',
+//                 as: 'session'
+//             }
+//         },
+//         { $unwind: '$session' },
+//         {
+//             $project: {
+//                 _id: 0,
+//                 title: '$session.title',
+//                 type: '$session.type',
+//                 registrations: 1,
+//                 attended: 1,
+//                 bookmarks: 1
+//             }
+//         }
+//     ]).toArray();
+
+//     res.json({
+//         count: data.length,
+//         data
+//     });
+// }); literly imposible to understand the code above, why again and again, please explain the reason for this.
+
+router.get('/getmessages', async (req, res) => {
 
     var data = await db.collection('messages').find({
-        receiver: new ObjectId(req.user.id)
+        receiver: req.user._id
     }).sort({ createdAt: -1 }).toArray();
 
     res.json(data);
 });
 
-// verifyToken, isAdmin added: without them req.user is undefined and the route crashes
-router.post('/replymessage/:exhibitorId', verifyToken, isAdmin, async (req, res) => {
+router.post('/replymessage/:exhibitorId', async (req, res) => {
 
     var id = req.params.exhibitorId;
     var data = req.body;
@@ -1288,7 +1829,7 @@ router.post('/replymessage/:exhibitorId', verifyToken, isAdmin, async (req, res)
     }
 
     var message = {
-        sender: new ObjectId(req.user.id),
+        sender: req.user._id,
         receiver: exhibitor.user,
         subject: data.subject,
         content: data.content,
@@ -1536,6 +2077,11 @@ router.post("/admin-report", express.json(), async (req, res) => {
 });
 
 
+// escapes text so it can be used safely inside a regular expression (for the search)
+var escapeRegex = function (value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+};
+
 var NOTIFICATION_STATUSES = ["pending", "reviewed", "cancelled"];
 
 // ------------------------------------------------------------- Admin view all notifications -------------------------------------------------------------
@@ -1554,7 +2100,8 @@ router.get("/notifications", verifyToken, isAdmin, async (req, res) => {
   if (status && NOTIFICATION_STATUSES.indexOf(status) === -1) {
     res.json({ "message": "Status must be pending, reviewed or cancelled" });
   } else {
-    var list = db.collection("notifications");
+    var db = await ConnectToDb();
+    var list = db.collection("Notifications");
     var conditions = [];
 
     // an older notification has no status yet, so it counts as pending
@@ -1620,7 +2167,8 @@ router.put("/notifications/:id/status", verifyToken, isAdmin, async (req, res) =
   } else if (NOTIFICATION_STATUSES.indexOf(status) === -1) {
     res.json({ "message": "Status must be reviewed, cancelled or pending" });
   } else {
-    var notification = await db.collection("notifications").findOne({ "_id": new ObjectId(id) });
+    var db = await ConnectToDb();
+    var notification = await db.collection("Notifications").findOne({ "_id": new ObjectId(id) });
 
     if (!notification) {
       res.json({ "message": "Notification not found" });
@@ -1638,7 +2186,7 @@ router.put("/notifications/:id/status", verifyToken, isAdmin, async (req, res) =
         changes["isRead"] = true;
       }
 
-      await db.collection("notifications").updateOne({ "_id": notification._id }, { "$set": changes });
+      await db.collection("Notifications").updateOne({ "_id": notification._id }, { "$set": changes });
 
       res.json({
         "message": "Notification marked as " + status,
@@ -1664,6 +2212,7 @@ router.put("/notifications/status", verifyToken, isAdmin, async (req, res) => {
   } else if (NOTIFICATION_STATUSES.indexOf(status) === -1) {
     res.json({ "message": "Status must be reviewed, cancelled or pending" });
   } else {
+    var db = await ConnectToDb();
     var changes = {
       "status": status,
       "statusChangedBy": new ObjectId(req.user.id),
@@ -1674,7 +2223,7 @@ router.put("/notifications/status", verifyToken, isAdmin, async (req, res) => {
       changes["isRead"] = true;
     }
 
-    var result = await db.collection("notifications").updateMany(
+    var result = await db.collection("Notifications").updateMany(
       { "_id": { "$in": ids.map(function (i) { return new ObjectId(i); }) } },
       { "$set": changes }
     );
@@ -1695,12 +2244,13 @@ router.delete("/notifications/:id", verifyToken, isAdmin, async (req, res) => {
   if (!ObjectId.isValid(id)) {
     res.json({ "message": "Invalid notification id" });
   } else {
-    var notification = await db.collection("notifications").findOne({ "_id": new ObjectId(id) });
+    var db = await ConnectToDb();
+    var notification = await db.collection("Notifications").findOne({ "_id": new ObjectId(id) });
 
     if (!notification) {
       res.json({ "message": "Notification not found" });
     } else {
-      await db.collection("notifications").deleteOne({ "_id": notification._id });
+      await db.collection("Notifications").deleteOne({ "_id": notification._id });
 
       res.json({
         "message": "Notification deleted successfully",
@@ -1728,249 +2278,15 @@ router.delete("/notifications", verifyToken, isAdmin, async (req, res) => {
     // pending ones are never deleted in bulk by status, so no unseen notification is lost
     res.json({ "message": "Bulk delete by status works only for reviewed or cancelled" });
   } else {
+    var db = await ConnectToDb();
     var filter = ids.length > 0
       ? { "_id": { "$in": ids.map(function (i) { return new ObjectId(i); }) } }
       : { "status": status };
 
-    var result = await db.collection("notifications").deleteMany(filter);
+    var result = await db.collection("Notifications").deleteMany(filter);
 
     res.json({
       "message": result.deletedCount + " notification(s) deleted",
-      "deleted": result.deletedCount
-    });
-  }
-});
-
-
-// ------------------------------------------------------------- Admin view messages -------------------------------------------------------------
-
-// every message the admin can see: sent to "admin" (exhibitor messages) or sent to this admin's id
-var adminMessageFilter = function (adminId) {
-  return { "$or": [{ "to": "admin" }, { "receiver": new ObjectId(adminId) }] };
-};
-
-// adds "status" (read / unread) and "text" so the page does not need to know the old and new field names
-var shapeMessage = function (m) {
-  m["status"] = m.isRead === true ? "read" : "unread";
-  m["text"] = m.message || m.content || "";
-  return m;
-};
-
-// ------------------------------------------------------------- Admin views all messages -------------------------------------------------------------
-// GET /admin/messages
-// optional: ?status=read|unread  ?search=text  ?page=1  ?limit=20
-router.get("/messages", verifyToken, isAdmin, async (req, res) => {
-  var status = String(req.query.status || "").trim().toLowerCase();
-  var search = String(req.query.search || "").trim();
-  var page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-  var limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-
-  if (status && status !== "read" && status !== "unread") {
-    res.json({ "message": "Status must be read or unread" });
-  } else {
-    var list = db.collection("messages");
-    var mine = adminMessageFilter(req.user.id);
-    var conditions = [mine];
-
-    if (status === "read") {
-      conditions.push({ "isRead": true });
-    } else if (status === "unread") {
-      conditions.push({ "isRead": { "$ne": true } });
-    }
-    if (search) {
-      var pattern = new RegExp(escapeRegex(search), "i");
-      conditions.push({
-        "$or": [
-          { "subject": pattern },
-          { "message": pattern },
-          { "content": pattern },
-          { "exhibitorName": pattern },
-          { "exhibitionName": pattern }
-        ]
-      });
-    }
-
-    var filter = { "$and": conditions };
-
-    var results = await Promise.all([
-      list.countDocuments(filter),
-      list.find(filter).sort({ "createdAt": -1 }).skip((page - 1) * limit).limit(limit).toArray(),
-      list.countDocuments(mine),
-      list.countDocuments({ "$and": [mine, { "isRead": true }] })
-    ]);
-
-    var total = results[0];
-
-    res.json({
-      "message": "success",
-      "total": total,
-      "page": page,
-      "limit": limit,
-      "pages": Math.ceil(total / limit),
-      "counts": {
-        "all": results[2],
-        "read": results[3],
-        "unread": results[2] - results[3]
-      },
-      "data": results[1].map(shapeMessage)
-    });
-  }
-});
-
-// ------------------------------------------------------------- Admin opens one message (it becomes read) -------------------------------------------------------------
-// GET /admin/messages/:id
-router.get("/messages/:id", verifyToken, isAdmin, async (req, res) => {
-  var id = req.params.id;
-
-  if (!ObjectId.isValid(id)) {
-    res.json({ "message": "Invalid message id" });
-  } else {
-    var message = await db.collection("messages").findOne({
-      "$and": [{ "_id": new ObjectId(id) }, adminMessageFilter(req.user.id)]
-    });
-
-    if (!message) {
-      res.json({ "message": "Message not found" });
-    } else {
-      // opening a message marks it as read
-      if (message.isRead !== true) {
-        var changes = { "isRead": true, "readAt": new Date(), "readBy": new ObjectId(req.user.id) };
-        await db.collection("messages").updateOne({ "_id": message._id }, { "$set": changes });
-        message = Object.assign({}, message, changes);
-      }
-
-      res.json({ "message": "success", "data": shapeMessage(message) });
-    }
-  }
-});
-
-// ------------------------------------------------------------- Admin changes the status of one message -------------------------------------------------------------
-// PUT /admin/messages/:id/status   body: { "status": "read" }  or  { "status": "unread" }
-router.put("/messages/:id/status", verifyToken, isAdmin, async (req, res) => {
-  var id = req.params.id;
-  var status = String((req.body && req.body.status) || "").trim().toLowerCase();
-
-  if (!ObjectId.isValid(id)) {
-    res.json({ "message": "Invalid message id" });
-  } else if (status !== "read" && status !== "unread") {
-    res.json({ "message": "Status must be read or unread" });
-  } else {
-    var message = await db.collection("messages").findOne({
-      "$and": [{ "_id": new ObjectId(id) }, adminMessageFilter(req.user.id)]
-    });
-
-    if (!message) {
-      res.json({ "message": "Message not found" });
-    } else if (shapeMessage(Object.assign({}, message)).status === status) {
-      res.json({ "message": "Message is already " + status });
-    } else {
-      var changes = status === "read"
-        ? { "isRead": true, "readAt": new Date(), "readBy": new ObjectId(req.user.id) }
-        : { "isRead": false, "readAt": null, "readBy": null };
-
-      await db.collection("messages").updateOne({ "_id": message._id }, { "$set": changes });
-
-      res.json({
-        "message": "Message marked as " + status,
-        "data": shapeMessage(Object.assign({}, message, changes))
-      });
-    }
-  }
-});
-
-// ------------------------------------------------------------- Admin changes the status of many messages -------------------------------------------------------------
-// PUT /admin/messages/status   body: { "ids": ["...", "..."], "status": "read" }
-//                              or { "all": true, "status": "read" } to change every message
-router.put("/messages/status", verifyToken, isAdmin, async (req, res) => {
-  var body = req.body || {};
-  var ids = Array.isArray(body.ids) ? body.ids.map(function (i) { return String(i).trim(); }) : [];
-  var all = body.all === true;
-  var status = String(body.status || "").trim().toLowerCase();
-
-  if (status !== "read" && status !== "unread") {
-    res.json({ "message": "Status must be read or unread" });
-  } else if (ids.length === 0 && !all) {
-    res.json({ "message": "Send the ids of the messages, or all: true" });
-  } else if (ids.length > 200) {
-    res.json({ "message": "You can change at most 200 messages at once" });
-  } else if (ids.some(function (i) { return !ObjectId.isValid(i); })) {
-    res.json({ "message": "One of the ids is invalid" });
-  } else {
-    var conditions = [adminMessageFilter(req.user.id)];
-
-    if (!all) {
-      conditions.push({ "_id": { "$in": ids.map(function (i) { return new ObjectId(i); }) } });
-    }
-
-    var changes = status === "read"
-      ? { "isRead": true, "readAt": new Date(), "readBy": new ObjectId(req.user.id) }
-      : { "isRead": false, "readAt": null, "readBy": null };
-
-    var result = await db.collection("messages").updateMany({ "$and": conditions }, { "$set": changes });
-
-    res.json({
-      "message": result.matchedCount + " message(s) marked as " + status,
-      "matched": result.matchedCount,
-      "status": status
-    });
-  }
-});
-
-// ------------------------------------------------------------- Admin deletes one message -------------------------------------------------------------
-// DELETE /admin/messages/:id
-router.delete("/messages/:id", verifyToken, isAdmin, async (req, res) => {
-  var id = req.params.id;
-
-  if (!ObjectId.isValid(id)) {
-    res.json({ "message": "Invalid message id" });
-  } else {
-    var message = await db.collection("messages").findOne({
-      "$and": [{ "_id": new ObjectId(id) }, adminMessageFilter(req.user.id)]
-    });
-
-    if (!message) {
-      res.json({ "message": "Message not found" });
-    } else {
-      await db.collection("messages").deleteOne({ "_id": message._id });
-
-      res.json({
-        "message": "Message deleted successfully",
-        "data": { "_id": message._id, "subject": message.subject || null }
-      });
-    }
-  }
-});
-
-// ------------------------------------------------------------- Admin deletes many messages -------------------------------------------------------------
-// DELETE /admin/messages   body: { "ids": ["...", "..."] }
-//                          or { "status": "read" } to delete every message that is already read
-router.delete("/messages", verifyToken, isAdmin, async (req, res) => {
-  var body = req.body || {};
-  var ids = Array.isArray(body.ids) ? body.ids.map(function (i) { return String(i).trim(); }) : [];
-  var status = String(body.status || "").trim().toLowerCase();
-
-  if (ids.length === 0 && !status) {
-    res.json({ "message": "Send the ids of the messages, or status read to delete" });
-  } else if (ids.length > 200) {
-    res.json({ "message": "You can delete at most 200 messages at once" });
-  } else if (ids.some(function (i) { return !ObjectId.isValid(i); })) {
-    res.json({ "message": "One of the ids is invalid" });
-  } else if (ids.length === 0 && status !== "read") {
-    // unread messages are never deleted in bulk, so nothing unseen is lost
-    res.json({ "message": "Bulk delete by status works only for read messages" });
-  } else {
-    var conditions = [adminMessageFilter(req.user.id)];
-
-    if (ids.length > 0) {
-      conditions.push({ "_id": { "$in": ids.map(function (i) { return new ObjectId(i); }) } });
-    } else {
-      conditions.push({ "isRead": true });
-    }
-
-    var result = await db.collection("messages").deleteMany({ "$and": conditions });
-
-    res.json({
-      "message": result.deletedCount + " message(s) deleted",
       "deleted": result.deletedCount
     });
   }

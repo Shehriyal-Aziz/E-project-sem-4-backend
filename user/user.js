@@ -17,7 +17,7 @@ var mongoserver = new MongoClient(process.env.MONGO_URL);
 var db = mongoserver.db("Eproject");
 
 // register default values for new users
-var NAME_REGEX = /^[A-Za-z]+(?: [A-Za-z]+)*$/;
+var NAME_REGEX = /^\p{L}[\p{L}\p{M} .'-]{1,59}$/u;
 var EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 var DEFAULT_ROLE = "attendee";
 var DEFAULT_INCOME = 1000; // starting balance for every new user
@@ -87,6 +87,10 @@ router.post("/register", async (req, res) => {
         '<a href="' + link + '">Confirm</a>';
 
       sendemail(email, "Confirm your registration", message, async (err) => {
+        // SKIP_EMAIL=true (development): email ke bina account foran confirm ho jata hai
+        if (!err && String(process.env.SKIP_EMAIL).toLowerCase() === "true") {
+          await db.collection("users").updateOne({ "email": email }, { "$set": { "status": "confirmed", "confirmedAt": new Date() } });
+        }
         if (err) {
           console.log(err.message);
           if (!existingUser) {
@@ -125,6 +129,11 @@ router.get("/confirm", async (req, res) => {
         );
 
         if (result.matchedCount === 1) {
+                    sendemail(data.email, "Welcome to EventSphere",
+            "<p>Thank you for registering with EventSphere.</p><p>Your account is confirmed, you can sign in now.</p>",
+            (mailError) => {
+              if (mailError) console.log("Welcome email error:", mailError.message);
+            });
           res.json({ "success": true, "message": "Your email is confirmed. You can go back to the other tab." });
         } else {
           var user = await db.collection("users").findOne({ "email": data.email });
@@ -187,6 +196,8 @@ router.post("/login", async (req, res) => {
       res.json({ message: "Invalid email or password" });
     } else if (user.status === "pending") {
       res.json({ message: "Please confirm your email first" });
+    } else if (user.status === "blocked") {
+      res.json({ message: "Your account is blocked" });
     } else if (user.role !== "attendee" && user.role !== "exhibitor" && user.role !== "admin") {
       res.json({ message: "Role must be attendee, exhibitor or admin" });
     } else {
@@ -195,6 +206,8 @@ router.post("/login", async (req, res) => {
         process.env.JWT_SECRET,
         { expiresIn: "1h" }
       );
+
+          res.locals.loginOk = true; // sahi login rate limit mein nahi ginta
 
       var welcome = "Welcome admin";
       if (user.role === "attendee") {
@@ -240,7 +253,7 @@ router.post("/forget-password", async (req, res) => {
       var message =
         "<p>You have requested to reset your password.</p>" +
         "<p>OTP: <b>" + otp + "</b></p>" +
-        "<p>This code expires in 60 seconds.</p>";
+        "<p>This code expires in 5 minutes.</p>";
 
       sendemail(normalizedEmail, "Reset your password", message, (err) => {
         if (err) {
@@ -496,7 +509,7 @@ router.post("/register-exhibition", (req, res) => {
           "createdAt": now
         };
 
-        var notificationResult = await db.collection("notifications").insertMany([
+        var notificationResult = await db.collection("Notifications").insertMany([
           exhibitorNotification,
           attendeeNotification
         ]);
@@ -747,6 +760,8 @@ router.get("/profile/:id", async (req, res) => {
       res.json({ "message": "User not found" });
     }
     else {
+      // password hash aur reset/otp fields kabhi bahar nahi jani chahiye
+      ["password", "pollKeyHash", "resetOtpHash", "resetOtpExpires", "resetAttempts", "resetToken", "resetTokenExpiry", "otp"].forEach((f) => delete user[f]);
       res.json({ "user": user });
     }
   }
@@ -798,7 +813,7 @@ router.put("/profile/:id", async (req, res) => {
       "isRead": false,
       "createdAt": new Date()
     };
-    await db.collection("notifications").insertOne(notification);
+    await db.collection("Notifications").insertOne(notification);
 
     // 2. Send the email
     var html = "<p>Dear " + escapeHtml(updates.name || user.name || user.email) + ",</p>" +
