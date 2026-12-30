@@ -18,6 +18,7 @@ var portalAdmin = require("./portal/admin");
 var portalNotifications = require("./portal/notifications");
 var { startSweeper, sweepCompleted } = require("./portal/helpers");
 var { serveUpload } = require("./storage");
+var { serveImage } = require("./portal/images");
 var { globalLimiter, uploadsLimiter, apiLimiter, writeLimiter, applyRouteLimits } = require("./middleware/rateLimit");
 
 var server = express();
@@ -50,6 +51,8 @@ server.use(["/portal", "/admin", "/user", "/exhibitor", "/chatbot"], apiLimiter,
 
 // makes uploaded logos and documents available in the browser
 server.get("/uploads/:name", uploadsLimiter, serveUpload);
+// poster aur exhibitor photo (list ke response mein chhote URL ke taur par aati hain)
+server.get("/img/:kind/:id", uploadsLimiter, serveImage);
 // test route to check the server is running
 server.get("/", (req, res) => {
   res.json({ "message": "Server is running" });

@@ -3,22 +3,39 @@ var express = require("express");
 var sendemail = require("../service/emailservice.js");
 var { mailUser } = require("../config/mailer");
 var h = require("./helpers");
+var images = require("./images");
 var router = express.Router();
 var EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // GET /portal/expos  -> sirf approved exhibitions/events
+// (exhibitor aur user ek ek karke nahi, do batch queries mein; poster/photo chhote URL ban kar jati hain)
+async function ownersOf(db, expos) {
+  var ids = [];
+  expos.forEach(function (e) { if (e.createdBy && e.createdBy.userid) ids.push(e.createdBy.userid); });
+  if (!ids.length) return { "exhibitors": new Map(), "users": new Map() };
+  var exhibitors = await db.collection("exhibitors").find({ "userid": { "$in": ids }, "status": "approved" }).toArray();
+  var exMap = new Map(exhibitors.map(function (x) { return [String(x.userid), x]; }));
+  var users = exhibitors.length
+    ? await db.collection("users").find({ "_id": { "$in": exhibitors.map(function (x) { return x.userid; }) } }, { "projection": { "email": 1, "photo": 1 } }).toArray()
+    : [];
+  return { "exhibitors": exMap, "users": new Map(users.map(function (u) { return [String(u._id), u]; })) };
+}
+
+function publicExpo(req, e, owners) {
+  var key = e.createdBy && e.createdBy.userid ? String(e.createdBy.userid) : "";
+  var owner = owners.exhibitors.get(key);
+  var ownerUser = owner ? owners.users.get(String(owner.userid)) : null;
+  var out = h.mapExpo(e, owner && owner.companyname, ownerUser);
+  out.poster = images.imageUrl(req, "expo", out.id, out.poster);
+  if (ownerUser) out.exhibitorPhoto = images.imageUrl(req, "user", String(ownerUser._id), out.exhibitorPhoto);
+  return out;
+}
+
 router.get("/expos", async (req, res) => {
   var db = await h.ConnectToDb();
   var list = await db.collection("expos").find({ "status": "approved" }).sort({ "startDate": 1 }).toArray();
-  var out = [];
-  for (var e of list) {
-    var owner = e.createdBy && e.createdBy.userid
-      ? await db.collection("exhibitors").findOne({ "userid": e.createdBy.userid, "status": "approved" })
-      : null;
-    var ownerUser = owner ? await db.collection("users").findOne({ "_id": owner.userid }, { "projection": { "email": 1, "photo": 1 } }) : null;
-    out.push(h.mapExpo(e, owner && owner.companyname, ownerUser));
-  }
-  res.json({ "data": out });
+  var owners = await ownersOf(db, list);
+  res.json({ "data": list.map(function (e) { return publicExpo(req, e, owners); }) });
 });
 
 router.get("/expos/:id", async (req, res) => {
@@ -26,27 +43,28 @@ router.get("/expos/:id", async (req, res) => {
   var db = await h.ConnectToDb();
   var e = await db.collection("expos").findOne({ "_id": new h.ObjectId(req.params.id) });
   if (!e || e.status !== "approved") return res.status(404).json({ "message": "Event not found" });
-  var owner = e.createdBy && e.createdBy.userid
-    ? await db.collection("exhibitors").findOne({ "userid": e.createdBy.userid, "status": "approved" })
-    : null;
-  var ownerUser = owner ? await db.collection("users").findOne({ "_id": owner.userid }, { "projection": { "email": 1, "photo": 1 } }) : null;
-  res.json({ "data": h.mapExpo(e, owner && owner.companyname, ownerUser) });
+  var owners = await ownersOf(db, [e]);
+  res.json({ "data": publicExpo(req, e, owners) });
 });
 
 // GET /portal/exhibitors -> approved exhibitor companies (public directory)
 router.get("/exhibitors", async (req, res) => {
   var db = await h.ConnectToDb();
   var list = await db.collection("exhibitors").find({ "status": "approved" }).toArray();
+  var ids = list.map(function (x) { return x.userid; });
+  var users = ids.length ? await db.collection("users").find({ "_id": { "$in": ids } }, { "projection": { "email": 1, "name": 1, "photo": 1 } }).toArray() : [];
+  var userMap = new Map(users.map(function (u) { return [String(u._id), u]; }));
+  var expos = ids.length ? await db.collection("expos").find({ "createdBy.userid": { "$in": ids }, "status": { "$in": ["approved", "completed"] } }, { "projection": { "title": 1, "boothId": 1, "floor": 1, "createdBy": 1 } }).sort({ "_id": 1 }).toArray() : [];
+  var expoMap = new Map();
+  expos.forEach(function (e) { var k = String(e.createdBy.userid); if (!expoMap.has(k)) expoMap.set(k, e); });
   var out = [];
   for (var x of list) {
-    var user = await db.collection("users").findOne({ "_id": x.userid }, { "projection": { "email": 1, "name": 1, "photo": 1 } });
-    var expo = await db.collection("expos").findOne({
-      "createdBy.userid": x.userid, "status": { "$in": ["approved", "completed"] }
-    });
+    var user = userMap.get(String(x.userid));
+    var expo = expoMap.get(String(x.userid));
     out.push({
       "id": String(x._id),
       "userId": String(x.userid),
-      "photo": user ? user.photo || "" : "",
+      "photo": user ? images.imageUrl(req, "user", String(user._id), user.photo || "") : "",
       "name": x.companyname,
       "image": h.fileUrl(x.logo) || "/images/hero-auditorium.jpg",
       "tagline": x.tagline || "",
