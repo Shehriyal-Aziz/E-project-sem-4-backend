@@ -64,5 +64,5 @@ Collection `boothInventory`, pehli request par khud ban jata hai. Status: Availa
 - Exhibition ka waqt khatam -> status `completed`, booth Available, date + slot free (har minute check hota hai)
 
 ## Production (Vercel)
-- Backend: https://expoquill-backend.vercel.app (Vercel env mein `FRONTEND_URL=https://equill.vercel.app` set karo, plus baaki keys)
-- Frontend: https://equill.vercel.app (Root Directory `client`, env `VITE_API_URL=https://expoquill-backend.vercel.app`)
+- Backend: https://expoquill-backend.vercel.app (Vercel env mein `FRONTEND_URL=https://expoquill.vercel.app` set karo, plus baaki keys)
+- Frontend: https://expoquill.vercel.app (Root Directory `client`, env `VITE_API_URL=https://expoquill-backend.vercel.app`)

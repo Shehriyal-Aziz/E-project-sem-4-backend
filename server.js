@@ -24,7 +24,11 @@ var server = express();
 server.set("trust proxy", 1);
 
 // cors sab se pehle, taake 429 wala jawab bhi frontend parh sake
-server.use(cors({ "origin": process.env.FRONTEND_URL ? [process.env.FRONTEND_URL, "http://localhost:5173"] : true }));
+// FRONTEND_URL mein ek ya zyada (comma se alag) address ho sakte hain; aakhri "/" khud hata diya jata hai
+var allowedOrigins = process.env.FRONTEND_URL
+  ? process.env.FRONTEND_URL.split(",").map(function (u) { return u.trim().replace(/\/+$/, ""); }).filter(Boolean).concat("http://localhost:5173")
+  : true;
+server.use(cors({ "origin": allowedOrigins }));
 // Vercel par timer ki jagah: request aane par minute mein ek baar sweep
 if (process.env.VERCEL) {
   var lastSweep = 0;
