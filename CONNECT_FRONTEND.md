@@ -1,6 +1,6 @@
 # Frontend se connect karne ke steps
 
-Frontend repo: https://github.com/aabansyed/eventsphere  (folder `client/`)
+Frontend repo: https://github.com/Shehriyal-Aziz/E-project-sem-3-frontend  (folder `client/`)
 
 ## 1. Backend chalao
 ```bash
@@ -62,3 +62,7 @@ Collection `boothInventory`, pehli request par khud ban jata hai. Status: Availa
 - Exhibitor form submit -> booth Reserved
 - Admin approve -> Booked | reject/delete -> Available
 - Exhibition ka waqt khatam -> status `completed`, booth Available, date + slot free (har minute check hota hai)
+
+## Production (Vercel)
+- Backend: https://expoquill-backend.vercel.app (Vercel env mein `FRONTEND_URL=https://equill.vercel.app` set karo, plus baaki keys)
+- Frontend: https://equill.vercel.app (Root Directory `client`, env `VITE_API_URL=https://expoquill-backend.vercel.app`)
